@@ -1,3 +1,3 @@
-"""Local Qwen3.8-27B assistant brain fed by live Qwen3-ASR."""
+"""Talk to a large language model that runs on your own PC."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
