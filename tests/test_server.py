@@ -32,6 +32,15 @@ class ServerCmdTests(unittest.TestCase):
             load_env_file(path.with_name("missing"))
             self.assertEqual(dict(os.environ), {"QB_A": "one two", "QB_B": "C:\\x y\\m.gguf", "QB_C": "set"})
 
+    def test_relative_paths_become_absolute(self):
+        # The server starts in the folder of llama-server, not in this one.
+        folder = os.getcwd()
+        self.addCleanup(os.chdir, folder)
+        os.chdir(self.model.parent)
+        cmd = build_server_cmd(BrainConfig(llama_server=Path(self.exe.name), model=Path(self.model.name)))
+        self.assertTrue(Path(cmd[0]).is_absolute())
+        self.assertTrue(Path(cmd[cmd.index("-m") + 1]).is_absolute())
+
     def test_default_speed_flags(self):
         cfg = self.cfg()
         cmd = build_server_cmd(cfg)

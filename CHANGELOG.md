@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- A relative path for the model or for `llama-server` did not work, because the server starts in its own folder.
 - A dropped connection in the middle of an answer was taken for a finished answer.
 - A malformed message from the recognition ended the program.
 - An interrupted answer could keep the model busy, or be shown again.

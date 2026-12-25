@@ -28,7 +28,8 @@ def resolve_paths(cfg: BrainConfig) -> tuple[Path, Path]:
         alt = Path(r"C:\AI\models") / model.name
         if alt.is_file():
             model = alt
-    return exe, model
+    # The server starts in its own folder, where a relative path means something else.
+    return exe.absolute(), model.absolute()
 
 
 def build_server_cmd(cfg: BrainConfig, extra: Optional[list[str]] = None) -> list[str]:
