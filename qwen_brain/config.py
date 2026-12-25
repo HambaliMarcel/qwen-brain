@@ -66,6 +66,17 @@ def is_loopback(host: str | None) -> bool:
         return False
 
 
+def load_env_file(path: Path) -> None:
+    """Settings from a .env file. What is already set in the environment wins."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        name, _, value = line.partition("=")
+        name, value = name.strip(), value.strip().strip('"')
+        if value and not name.startswith("#"):
+            os.environ.setdefault(name, value)
+
+
 def _path(name: str, fallback: Path) -> Path:
     v = os.environ.get(name)
     return Path(v) if v else fallback

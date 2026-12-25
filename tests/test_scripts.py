@@ -71,6 +71,16 @@ class ProcessFilterTests(unittest.TestCase):
         )
         self.assertEqual(got, ["True", "True", "False", "False"])
 
+    def test_settings_file_does_not_replace_the_environment(self):
+        lines = ["# LLAMA_SERVER=no", "QB_A = one two ", 'QB_B="C:\\x y\\m.gguf"', "QB_C=file", "QB_D="]
+        got = powershell(
+            "$env:QB_C = 'set'; $f = Join-Path $env:TEMP ('qb-' + $PID + '.env'); "
+            "Set-Content -LiteralPath $f -Value $in -Encoding UTF8; Import-EnvFile $f; Remove-Item $f; "
+            "foreach ($n in 'QB_A', 'QB_B', 'QB_C', 'QB_D') { '=' + [Environment]::GetEnvironmentVariable($n) }",
+            lines,
+        )
+        self.assertEqual(got, ["=one two", "=C:\\x y\\m.gguf", "=set", "="])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 
 $ErrorActionPreference = "SilentlyContinue"
 . (Join-Path $PSScriptRoot "stack-process.ps1")
+Import-EnvFile (Join-Path (Split-Path -Parent $PSScriptRoot) ".env")
 Write-Host "stopping Qwen stack..."
 
 $AsrPort = if ($env:QWEN_ASR_PORT) { [int]$env:QWEN_ASR_PORT } else { 9999 }

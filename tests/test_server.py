@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from qwen_brain.config import BrainConfig
+from qwen_brain.config import BrainConfig, load_env_file
 from qwen_brain.server import LlamaServerError, build_server_cmd
 
 
@@ -19,6 +21,16 @@ class ServerCmdTests(unittest.TestCase):
 
     def cfg(self, **values) -> BrainConfig:
         return BrainConfig(llama_server=self.exe, model=self.model, **values)
+
+    def test_settings_file_does_not_replace_the_environment(self):
+        path = self.exe.with_name(".env")
+        path.write_text(
+            '\ufeff# QB_A=no\nQB_A = one two \nQB_B="C:\\x y\\m.gguf"\nQB_C=file\nQB_D=\nnonsense\n', encoding="utf-8"
+        )
+        with mock.patch.dict(os.environ, {"QB_C": "set"}, clear=True):
+            load_env_file(path)
+            load_env_file(path.with_name("missing"))
+            self.assertEqual(dict(os.environ), {"QB_A": "one two", "QB_B": "C:\\x y\\m.gguf", "QB_C": "set"})
 
     def test_default_speed_flags(self):
         cfg = self.cfg()

@@ -6,8 +6,9 @@ import argparse
 import os
 import sys
 import time
+from pathlib import Path
 
-from .config import BrainConfig
+from .config import BrainConfig, load_env_file
 from .hermes import make_brain
 from .server import LlamaServerError, build_server_cmd, ensure_server, start_server
 from .session import AssistantSession
@@ -157,6 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file(Path(".env"))
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

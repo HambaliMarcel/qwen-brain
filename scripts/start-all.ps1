@@ -18,8 +18,9 @@ try { chcp 65001 | Out-Null } catch {}
 $Host.UI.RawUI.WindowTitle = "brain  listen"
 
 $BrainRoot = Split-Path -Parent $PSScriptRoot
-$AsrRoot = if ($env:QWEN_ASR_ROOT) { $env:QWEN_ASR_ROOT } else { Join-Path (Split-Path -Parent $BrainRoot) "qwen3-asr-stream" }
 . (Join-Path $PSScriptRoot "stack-process.ps1")
+Import-EnvFile (Join-Path $BrainRoot ".env")
+$AsrRoot = if ($env:QWEN_ASR_ROOT) { $env:QWEN_ASR_ROOT } else { Join-Path (Split-Path -Parent $BrainRoot) "qwen3-asr-stream" }
 $Llama = if ($env:LLAMA_SERVER) { $env:LLAMA_SERVER } else { "C:\AI\llama.cpp\llama-server.exe" }
 $Models = if ($env:QWEN_ASR_MODELS_DIR) { $env:QWEN_ASR_MODELS_DIR } else { "C:\AI\models" }
 # Q4_K_M: same VRAM class as Q4_0 but far less prone to decoder loops

@@ -1,4 +1,16 @@
-# Shared by start-all.ps1 and stop-all.ps1. Defines functions only.
+# Shared by the other scripts. Defines functions only.
+
+# Settings from a .env file. What is already set in the environment wins.
+function Import-EnvFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+        if ($line -notmatch '^\s*([A-Za-z_]\w*)\s*=\s*"?(.*?)"?\s*$') { continue }
+        $name, $value = $Matches[1], $Matches[2]
+        if ($value -and -not [Environment]::GetEnvironmentVariable($name)) {
+            [Environment]::SetEnvironmentVariable($name, $value)
+        }
+    }
+}
 
 # Which part of this stack a process is, judged by its command line. $null = not ours.
 function Get-StackProcessKind {
