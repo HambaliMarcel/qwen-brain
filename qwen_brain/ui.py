@@ -1,4 +1,4 @@
-"""STATUS header + append-only Cindy-style YOU / BRAIN turns.
+"""STATUS header + append-only YOU / BRAIN turns.
 
 Only finalized YOU / BRAIN pairs are printed. The normal terminal screen is
 used so Windows Terminal keeps native mouse-wheel and PageUp scrollback.
@@ -75,6 +75,7 @@ class BrainUI:
         self._started = False
         self.title = "BRAIN"
         self.detail = "live STT -> local 27B"
+        self.warning = ""
         self.status = "WAITING"
         self.hint = "waiting for STT bus"
         self.live = ""
@@ -95,7 +96,6 @@ class BrainUI:
         self.tok_s = 0.0
         self.tokens = 0
         self.prompt_tokens = 0
-        self.chars = 0
         self.ctx_used = 0
         self.ctx_max = 3072
         self.metrics = SessionMetrics()
@@ -224,7 +224,7 @@ class BrainUI:
 
         ev = f"  [{self.event_label}]" if self.event_label else ""
         lines = [
-            f"{PAPER}{NAVY_B}  {self.title}{RESET}{PAPER}  {DIM}{self.detail}{RESET}{PAPER}",
+            f"{PAPER}{NAVY_B}  {self.title}{RESET}{PAPER}  {DIM}{self.warning or self.detail}{RESET}{PAPER}",
             box_top("STATUS"),
             row(f" MODE  {st:<10}  {self.hint}"),
             row(f" LLM   {self.backend} {self.model}  {self.llm_endpoint}"),
@@ -307,7 +307,6 @@ class BrainUI:
         if incoming == self.live:
             return
         self.live = incoming
-        self.metrics.stt_live_updates += 1
 
     def set_you(self, text: str) -> None:
         self.you = text or ""
@@ -333,7 +332,6 @@ class BrainUI:
         self.tok_s = stats.tok_s
         self.tokens = stats.tokens
         self.prompt_tokens = stats.prompt_tokens
-        self.chars = stats.chars
         if e2e_ms:
             self.e2e_ms = e2e_ms
         if self.status != "ANSWERING":
@@ -353,7 +351,6 @@ class BrainUI:
         self.tok_s = stats.tok_s
         self.tokens = stats.tokens
         self.prompt_tokens = stats.prompt_tokens
-        self.chars = stats.chars
         if e2e_ms:
             self.e2e_ms = e2e_ms
         if stats.prompt_tokens or stats.tokens:
@@ -401,6 +398,14 @@ class BrainUI:
         self._brain_streaming = False
         self._append_log("ERROR", (msg or "").strip(), WARN)
 
+    def note(self, label: str, text: str) -> None:
+        self._append_log(label, text, DIM)
+
+    def note_warning(self, msg: str) -> None:
+        """Keep a problem that does not stop the conversation on the title line."""
+        self.warning = msg[: self._width() - len(self.title) - 4]
+        self._paint_header(force=True)
+
     def note_stuck(self, msg: str) -> None:
         self.note_error("STUCK " + (msg or ""))
         self.status = "LISTENING"
@@ -419,7 +424,6 @@ class BrainUI:
     def note_bus(self, msg: str) -> None:
         waiting = "waiting" in (msg or "").lower()
         if waiting:
-            self.metrics.bus_reconnects += 1
             if self.status in {"WAITING", ""}:
                 self.status = "WAITING"
                 self.hint = msg
@@ -428,17 +432,16 @@ class BrainUI:
             self.hint = "ears on"
         self._paint_header(force=True)
 
-    def close(self, final: str = "") -> None:
+    def close(self) -> None:
         if self._started:
             sys.stdout.write(f"{CSI}r")
             sys.stdout.write(SHOW + RESET)
             self._started = False
             sys.stdout.flush()
-        text = final or self.brain
-        if text or self.you:
+        if self.brain or self.you:
             print()
             print(f"YOU    {self.you}")
-            print(f"BRAIN  {text}")
+            print(f"BRAIN  {self.brain}")
             print(f"LAT    {self._lat_body()}")
             print()
 
@@ -447,13 +450,6 @@ class BrainUI:
         body = (text or "").replace("\n", " ").strip()
         if not body:
             return
-        if "tok/s" in body and "e2e" in body:
-            cut = body.find("tok/s")
-            # LAT overlay leaked into the YOU line; keep the spoken words only.
-            body = body[: max(0, cut - 4)].rstrip("0123456789.s ")
-            body = body.strip()
-            if not body:
-                return
         canon = canonical_turn(body) or body.lower()
         # Only drop a repeat of the row just printed: "iya" can be said twice.
         if (label, canon) == self._last_row:

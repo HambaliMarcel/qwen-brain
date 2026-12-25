@@ -42,7 +42,6 @@ class SttEvent:
     event: str = ""
     event_score: float = 0.0
     companion: bool = False
-    non_speech_only: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -62,7 +61,6 @@ class SttEvent:
             event=str(data.get("event") or ""),
             event_score=float(data.get("event_score") or 0.0),
             companion=bool(data.get("companion")),
-            non_speech_only=bool(data.get("non_speech_only")),
             raw=data,
         )
 

@@ -26,20 +26,13 @@ class SessionMetrics:
     commit_turns: int = 0
     barge_ins: int = 0
     errors: int = 0
-    bus_reconnects: int = 0
-    stt_live_updates: int = 0
-    cancelled: int = 0
     ttft_ms: list[float] = field(default_factory=list)
     gen_ms: list[float] = field(default_factory=list)
     e2e_ms: list[float] = field(default_factory=list)
     tok_s: list[float] = field(default_factory=list)
-    last_trigger: str = ""
-    last_language: str = ""
-    last_event: str = ""
     utterance_id: int = 0
     silence_sec: float = 0.0
     speaking: bool = False
-    decoding: bool = False
 
     def uptime_s(self) -> float:
         return monotonic() - self.started_at
@@ -55,13 +48,11 @@ class SessionMetrics:
         cancelled: bool = False,
     ) -> None:
         self.turns += 1
-        self.last_trigger = trigger
         if trigger == "eager" or trigger == "live":
             self.eager_turns += 1
         elif trigger == "commit":
             self.commit_turns += 1
         if cancelled:
-            self.cancelled += 1
             return
         if ttft_ms > 0:
             self.ttft_ms.append(ttft_ms)

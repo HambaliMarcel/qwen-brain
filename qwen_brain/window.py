@@ -1,4 +1,4 @@
-"""Cindy-style left-third console: light paper, dark blue, Consolas."""
+"""Left-third console: light paper, dark blue, Consolas."""
 
 from __future__ import annotations
 
@@ -91,7 +91,6 @@ def size_live_window(*, fraction: float = 1.0 / 3.0) -> int:
                 )
                 if not already:
                     user32.MoveWindow(hwnd, work.left, work.top, target_w, target_h, True)
-            global _BUFFER_SIZED
             if not _BUFFER_SIZED:
                 kernel32.SetConsoleScreenBufferSize(handle, _COORD(max(cols, 80), max(rows, 400)))
                 rect = _SMALL_RECT(0, 0, cols - 1, rows - 1)
