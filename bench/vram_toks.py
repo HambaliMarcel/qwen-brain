@@ -104,7 +104,7 @@ def chat(max_tokens: int = 32) -> dict:
         "messages": [
             {
                 "role": "system",
-                "content": "You are Marcelino's close friend. One or two short spoken lines.",
+                "content": "You are the user's close friend. One or two short spoken lines.",
             },
             {"role": "user", "content": "I'm in love with you"},
         ],
