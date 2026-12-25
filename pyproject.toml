@@ -3,22 +3,15 @@ name = "qwen-brain"
 version = "0.1.0"
 description = "Local Qwen3.8-27B voice brain: live Qwen3-ASR in, streamed text out."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = []
-
-[project.optional-dependencies]
-dev = ["pytest>=8.0"]
 
 [project.scripts]
 qwen-brain = "qwen_brain.cli:main"
 
 [build-system]
-requires = ["setuptools>=69"]
-build-backend = "setuptools.build_backend"
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["qwen_brain*"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["."]
