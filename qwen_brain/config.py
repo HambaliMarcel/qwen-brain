@@ -116,6 +116,9 @@ class BrainConfig:
     allow_lan: bool = False
     spec_type: str = "draft-mtp"
     spec_draft_n_max: int = 2
+    tts: str = "off"  # off | windows | http
+    tts_voice: str = ""
+    tts_url: str = ""
     system_prompt: str = VOICE_SYSTEM_PROMPT
 
     @property
@@ -154,4 +157,6 @@ class BrainConfig:
             ctx_locked="QWEN_BRAIN_CTX" in os.environ,
             max_tokens=int(os.environ.get("QWEN_BRAIN_MAX_TOKENS", "48")),
             max_tokens_long=int(os.environ.get("QWEN_BRAIN_MAX_TOKENS_LONG", "384")),
+            tts=os.environ.get("QWEN_BRAIN_TTS", "off").strip().lower() or "off",
+            tts_url=os.environ.get("QWEN_BRAIN_TTS_URL", "").strip(),
         )
