@@ -7,13 +7,14 @@ from unittest import mock
 from qwen_brain.config import BrainConfig
 from qwen_brain.events import SttEvent
 from qwen_brain.llm import StreamStats
-from qwen_brain.session import AssistantSession, HOLD_PAUSE_SEC
+from qwen_brain.session import AssistantSession, HOLD_PAUSE_SEC, Job
 
 
 class FakeBrain:
     def __init__(self) -> None:
         self.cancelled = 0
         self.remembered: list[tuple[str, str]] = []
+        self.history: list = []
 
     def cancel(self) -> None:
         self.cancelled += 1
@@ -46,11 +47,9 @@ class CanonicalTurnTests(unittest.TestCase):
                 text="[cough]",
                 display="[cough]",
                 event="cough",
-                non_speech_only=True,
             )
         )
-        self.assertEqual(session._job, 0)
-        self.assertEqual(session._publish_job, 0)
+        self.assertIsNone(session._turn)
         self.assertEqual(session.ui.you, "")
         self.assertEqual(session.ui.event_label, "cough")
 
@@ -58,15 +57,15 @@ class CanonicalTurnTests(unittest.TestCase):
         session = self.make_session()
         session._on_event(event(type="sound", text="[cough]", event="cough"))
         session._on_event(event(type="sound", text="[cough]", event="cough"))
-        self.assertEqual(session._job, 0)
+        self.assertIsNone(session._turn)
 
     def test_spoken_turn_still_finalizes_without_waiting_for_a_tag(self):
         session = self.make_session()
         session._on_event(event(type="commit", text="are you listening", utterance_id=2))
         session._flush_held_turn()
-        self.assertEqual(session._latest_prompt, "are you listening")
+        self.assertEqual(session._turn.prompt, "are you listening")
         self.assertEqual(session.ui.you, "are you listening")
-        self.assertEqual(session._publish_job, session._job)
+        self.assertTrue(session._turn.visible)
 
     def test_sound_during_speech_does_not_steal_the_turn(self):
         session = self.make_session()
@@ -80,20 +79,19 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=8,
             )
         )
-        self.assertEqual(session._job, 0)
+        self.assertIsNone(session._turn)
         self.assertEqual(session.ui.event_label, "crowing")
 
     def test_matching_last_promotes_hidden_speculation(self):
         session = self.make_session()
-        session._job = 4
-        session._job_uid = 7
+        hidden = session._turn = Job(7, "hello there friend how are you", "eager", False, 1.0)
         session.policy.sent_uid = 7
         session.policy.sent_text = "hello there friend how are you"
         session._on_event(
             event(type="commit", text="hello there friend how are you", utterance_id=7)
         )
-        self.assertEqual(session._job, 4)
-        self.assertEqual(session._publish_job, 4)
+        self.assertIs(session._turn, hidden)
+        self.assertTrue(hidden.visible)
         self.assertEqual(session.ui.you, "hello there friend how are you")
 
     def test_regrown_paragraph_only_sends_the_new_tail(self):
@@ -101,7 +99,7 @@ class CanonicalTurnTests(unittest.TestCase):
         sent = "I still feel a shock through every bone when I hear an I love you."
         session._on_event(event(type="commit", text=sent, utterance_id=5))
         session._flush_held_turn()
-        self.assertEqual(session._latest_prompt, sent)
+        self.assertEqual(session._turn.prompt, sent)
         session._on_event(
             event(
                 type="commit",
@@ -110,7 +108,7 @@ class CanonicalTurnTests(unittest.TestCase):
             )
         )
         session._flush_held_turn()
-        self.assertEqual(session._latest_prompt, "I'm not sure. How did I fall in love this time?")
+        self.assertEqual(session._turn.prompt, "I'm not sure. How did I fall in love this time?")
 
     def test_decoder_loop_never_becomes_a_turn(self):
         session = self.make_session()
@@ -118,16 +116,15 @@ class CanonicalTurnTests(unittest.TestCase):
             event(type="commit", text=" ".join(["black on"] * 60), utterance_id=9)
         )
         session._flush_held_turn()
-        self.assertEqual(session._job, 0)
-        self.assertEqual(session._latest_prompt, "")
+        self.assertIsNone(session._turn)
 
     def test_duplicate_commit_is_not_a_second_turn(self):
         session = self.make_session()
         session._on_event(event(type="commit", text="apa kabar", utterance_id=3))
         session._flush_held_turn()
-        first = session._job
+        first = session._turn
         session._on_event(event(type="commit", text="apa kabar", utterance_id=3))
-        self.assertEqual(session._job, first)
+        self.assertIs(session._turn, first)
 
     def test_short_gap_does_not_finalize_a_draft(self):
         session = self.make_session()
@@ -141,7 +138,7 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=9,
             )
         )
-        self.assertEqual(session._job, 0)
+        self.assertIsNone(session._turn)
         self.assertEqual(session.ui.you, "")
 
     def test_incomplete_waits_for_a_real_hold(self):
@@ -156,7 +153,7 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=9,
             )
         )
-        self.assertEqual(session._job, 0)
+        self.assertIsNone(session._turn)
         session._on_event(
             event(
                 type="live",
@@ -167,10 +164,9 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=9,
             )
         )
-        self.assertEqual(session._job, 0)
+        self.assertIsNone(session._turn)
         session._flush_held_turn()
-        self.assertGreaterEqual(session._job, 1)
-        self.assertEqual(session._publish_job, session._job)
+        self.assertTrue(session._turn.visible)
         self.assertEqual(session.ui.you, "I'm not")
 
     def test_complete_sentence_stays_hidden_until_hold(self):
@@ -185,8 +181,7 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=9,
             )
         )
-        self.assertGreaterEqual(session._job, 1)
-        self.assertEqual(session._publish_job, 0)
+        self.assertFalse(session._turn.visible)
         self.assertEqual(session.ui.you, "")
         session._on_event(
             event(
@@ -198,7 +193,7 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=9,
             )
         )
-        self.assertEqual(session._publish_job, session._job)
+        self.assertTrue(session._turn.visible)
         self.assertEqual(session.ui.you, "jam berapa sekarang ya?")
 
     def test_language_leak_is_not_a_turn(self):
@@ -212,7 +207,7 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=11,
             )
         )
-        self.assertEqual(session._job, 0)
+        self.assertIsNone(session._turn)
 
     def test_complete_while_speaking_does_not_start(self):
         session = self.make_session()
@@ -228,17 +223,15 @@ class CanonicalTurnTests(unittest.TestCase):
                 utterance_id=10,
             )
         )
-        self.assertEqual(session._job, 0)
-        self.assertEqual(session._publish_job, 0)
+        self.assertIsNone(session._turn)
 
     def test_short_commits_are_stitched_before_the_brain(self):
         session = self.make_session()
         session._on_event(event(type="commit", text="Every.", utterance_id=20))
         session._on_event(event(type="commit", text="Every day.", utterance_id=21))
-        self.assertEqual(session._job, 0)
+        self.assertIsNone(session._turn)
         session._on_event(event(type="commit", text="To a joy.", utterance_id=22))
-        self.assertGreaterEqual(session._job, 1)
-        self.assertEqual(session._latest_prompt, "Every day. To a joy.")
+        self.assertEqual(session._turn.prompt, "Every day. To a joy.")
         self.assertEqual(session.ui.you, "Every day. To a joy.")
 
     def test_long_commit_still_fires_immediately(self):
@@ -246,8 +239,7 @@ class CanonicalTurnTests(unittest.TestCase):
         session._on_event(
             event(type="commit", text="I can't wait a moment more", utterance_id=30)
         )
-        self.assertGreaterEqual(session._job, 1)
-        self.assertEqual(session._latest_prompt, "I can't wait a moment more")
+        self.assertEqual(session._turn.prompt, "I can't wait a moment more")
 
     def test_live_growth_does_not_print_a_second_you(self):
         session = self.make_session()
@@ -262,7 +254,7 @@ class CanonicalTurnTests(unittest.TestCase):
             )
         )
         first = session.ui.you
-        job = session._job
+        job = session._turn
         session._on_event(
             event(
                 type="live",
@@ -274,7 +266,7 @@ class CanonicalTurnTests(unittest.TestCase):
             )
         )
         self.assertEqual(session.ui.you, first)
-        self.assertEqual(session._publish_job, job)
+        self.assertIs(session._turn, job)
 
 
 class LiveBrain(FakeBrain):
@@ -305,28 +297,28 @@ class TurnStateTests(unittest.TestCase):
         self.blocked_by_state_lock(session, lambda: session._on_event(event(type="commit", text="Every.")))
         self.assertEqual(session._held, "Every.")
         self.blocked_by_state_lock(session, lambda: session._tick(session._held_at + 60))
-        self.assertEqual(session._latest_prompt, "Every.")
+        self.assertEqual(session._turn.prompt, "Every.")
 
     def test_reset_does_not_rerun_the_old_prompt(self):
         session = AssistantSession(BrainConfig(), brain=FakeBrain())
         session._on_event(event(type="commit", text="I can't wait a moment more"))
         session._reset_stuck("test")
-        self.assertEqual(session._done_job, session._job)
+        self.assertTrue(session._turn.dead)
 
     def test_commit_after_a_failed_draft_asks_again(self):
         session = AssistantSession(BrainConfig(), brain=LiveBrain(OSError("down")))
         line = "jam berapa sekarang ya?"
         session._on_event(event(text=line, silence_sec=0.6, utterance_id=9))
-        draft = session._job
-        session._execute(line, "eager", draft)
+        draft = session._turn
+        session._execute(draft)
         session._on_event(event(type="commit", text=line, utterance_id=9))
-        self.assertEqual(session._job, draft + 1)
+        self.assertIsNot(session._turn, draft)
 
     def test_failed_reply_is_shown_and_not_remembered(self):
         brain = LiveBrain(OSError("dropped"))
         session = AssistantSession(BrainConfig(), brain=brain)
         session._on_event(event(type="commit", text="I can't wait a moment more"))
-        session._execute(session._latest_prompt, "commit", session._job)
+        session._execute(session._turn)
         self.assertEqual(session.ui.metrics.errors, 1)
         self.assertEqual(brain.remembered, [])
 
