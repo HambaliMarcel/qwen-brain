@@ -1,36 +1,26 @@
-# Stop the one-shot stack: STT bus, listen, and llama-server on ASR/brain ports.
-# GPU servers are killed only if they own 9999 / 8080.
-
-param(
-    [int[]]$Ports = @(9999, 8080, 18765)
-)
+# Stop the one-shot stack: STT bus, listen, and this project's llama-servers.
+# A process is stopped only when its command line identifies it. Owning a port is not enough.
 
 $ErrorActionPreference = "SilentlyContinue"
+. (Join-Path $PSScriptRoot "stack-process.ps1")
 Write-Host "stopping Qwen stack..."
 
-Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" | ForEach-Object {
-    $cmd = [string]$_.CommandLine
-    if ($cmd -match "qwen3_asr_stream\.integrator|qwen_brain listen|qwen_brain serve") {
-        Write-Host ("  python  PID {0}" -f $_.ProcessId)
+$AsrPort = if ($env:QWEN_ASR_PORT) { [int]$env:QWEN_ASR_PORT } else { 9999 }
+$BrainPort = if ($env:QWEN_BRAIN_PORT) { [int]$env:QWEN_BRAIN_PORT } else { 8080 }
+$ModelNames = @(
+    "Qwen3-ASR-1.7B-Q4_K_M.gguf",
+    "Qwen3-ASR-1.7B-Q4_0.gguf",
+    "Qwen3.8-27B-Uncensored-YMQ-XS-TI.gguf"
+)
+foreach ($path in @($env:QWEN_ASR_MODEL, $env:QWEN_BRAIN_MODEL)) {
+    if ($path) { $ModelNames += [System.IO.Path]::GetFileName($path) }
+}
+
+Get-CimInstance Win32_Process | ForEach-Object {
+    $kind = Get-StackProcessKind -Name $_.Name -CommandLine $_.CommandLine -ServerPorts @($AsrPort, $BrainPort) -ModelNames $ModelNames
+    if ($kind) {
+        Write-Host ("  {0}  PID {1}" -f $kind, $_.ProcessId)
         Stop-Process -Id $_.ProcessId -Force
-    }
-}
-
-Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object {
-    $_.MainWindowTitle -match "^Qwen (ASR server|brain server|ASR bus|brain  listen)"
-} | ForEach-Object {
-    Write-Host ("  window  {0}  PID {1}" -f $_.MainWindowTitle, $_.Id)
-    Stop-Process -Id $_.Id -Force
-}
-
-foreach ($port in $Ports) {
-    $owned = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
-        Select-Object -ExpandProperty OwningProcess -Unique
-    foreach ($procId in $owned) {
-        $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
-        if ($null -eq $p) { continue }
-        Write-Host ("  port {0}  {1}  PID {2}" -f $port, $p.ProcessName, $procId)
-        Stop-Process -Id $procId -Force
     }
 }
 

@@ -18,7 +18,8 @@ try { chcp 65001 | Out-Null } catch {}
 $Host.UI.RawUI.WindowTitle = "brain  listen"
 
 $BrainRoot = Split-Path -Parent $PSScriptRoot
-$AsrRoot = if ($env:QWEN_ASR_ROOT) { $env:QWEN_ASR_ROOT } else { "C:\Users\marce\Projects\qwen3-asr-stream" }
+$AsrRoot = if ($env:QWEN_ASR_ROOT) { $env:QWEN_ASR_ROOT } else { Join-Path (Split-Path -Parent $BrainRoot) "qwen3-asr-stream" }
+. (Join-Path $PSScriptRoot "stack-process.ps1")
 $Llama = if ($env:LLAMA_SERVER) { $env:LLAMA_SERVER } else { "C:\AI\llama.cpp\llama-server.exe" }
 $Models = if ($env:QWEN_ASR_MODELS_DIR) { $env:QWEN_ASR_MODELS_DIR } else { "C:\AI\models" }
 # Q4_K_M: same VRAM class as Q4_0 but far less prone to decoder loops
@@ -96,15 +97,8 @@ function Wait-PortOpen([string]$TargetHost, [int]$Port, [int]$Seconds, [string]$
     throw "Timed out waiting for $Label at ${TargetHost}:${Port}"
 }
 
-function ConvertTo-CmdArg([string]$Value) {
-    if ($Value -match '[\s&<>^|()"]') {
-        return '"' + ($Value -replace '"', '""') + '"'
-    }
-    return $Value
-}
-
 function Start-TitledProcess([string]$Title, [string]$WorkDir, [string]$File, [string[]]$Arguments) {
-    $quotedFile = ConvertTo-CmdArg $File
+    $quotedFile = ConvertTo-CmdProgram $File
     $quotedArgs = @($Arguments | ForEach-Object { ConvertTo-CmdArg $_ })
     $line = "title $Title && $quotedFile $($quotedArgs -join ' ')"
     $proc = Start-Process -FilePath "cmd.exe" -WorkingDirectory $WorkDir -PassThru -ArgumentList @("/k", $line)
@@ -131,43 +125,43 @@ $flags = @()
 if ($IntegratorArgs -and $IntegratorArgs.Count -gt 0) {
     $flags = @($IntegratorArgs)
 }
-if ($flags -notcontains "--profile") {
+if (-not (Test-Flag $flags "--profile")) {
     $flags = @("--profile", "ultralow") + $flags
 }
-if ($flags -notcontains "--hop") {
+if (-not (Test-Flag $flags "--hop")) {
     $flags += @("--hop", "0.50")
 }
-if ($flags -notcontains "--max-tokens") {
+if (-not (Test-Flag $flags "--max-tokens")) {
     $flags += @("--max-tokens", "32")
 }
-if ($flags -notcontains "--unfixed-chunks") {
+if (-not (Test-Flag $flags "--unfixed-chunks")) {
     $flags += @("--unfixed-chunks", "2")
 }
-if ($flags -notcontains "--unfixed-tokens") {
+if (-not (Test-Flag $flags "--unfixed-tokens")) {
     $flags += @("--unfixed-tokens", "5")
 }
-if ($flags -notcontains "--min-audio") {
+if (-not (Test-Flag $flags "--min-audio")) {
     $flags += @("--min-audio", "0.40")
 }
-if ($flags -notcontains "--pann-interval") {
+if (-not (Test-Flag $flags "--pann-interval")) {
     $flags += @("--pann-interval", "0.8")
 }
-if ($flags -notcontains "--language") {
+if (-not (Test-Flag $flags "--language")) {
     $flags += @("--language", "mix")
 }
-if (($flags -notcontains "--lid-lock") -and ($flags -notcontains "--no-lid-lock")) {
+if (-not (Test-Flag $flags "--lid-lock") -and -not (Test-Flag $flags "--no-lid-lock")) {
     $flags += "--no-lid-lock"
 }
-if ($flags -notcontains "--silence-commit") {
+if (-not (Test-Flag $flags "--silence-commit")) {
     $flags += @("--silence-commit", "1.50")
 }
-if ($flags -notcontains "--silence-hangover") {
+if (-not (Test-Flag $flags "--silence-hangover")) {
     $flags += @("--silence-hangover", "0.32")
 }
-if ($flags -notcontains "--no-auto-tune") {
+if (-not (Test-Flag $flags "--no-auto-tune")) {
     $flags += "--no-auto-tune"
 }
-if ($flags -notcontains "--no-refine") {
+if (-not (Test-Flag $flags "--no-refine")) {
     $flags += "--no-refine"
 }
 
@@ -282,25 +276,17 @@ if (Test-HttpOk $brainUrl) {
 
 if (Test-PortOpen $BusHost $BusPort) {
     Write-Host "restart  STT bus  ${BusHost}:${BusPort}  (pick up hop/pause flags)"
-    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-        $cmd = [string]$_.CommandLine
-        if ($cmd -match "qwen3_asr_stream\.integrator") {
+    Get-CimInstance Win32_Process | ForEach-Object {
+        $kind = Get-StackProcessKind -Name $_.Name -CommandLine $_.CommandLine
+        if ($kind -eq "integrator") {
             Write-Host ("  stop integrator  PID {0}" -f $_.ProcessId)
             Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
         }
     }
-    $owned = Get-NetTCPConnection -LocalPort $BusPort -State Listen -ErrorAction SilentlyContinue |
-        Select-Object -ExpandProperty OwningProcess -Unique
-    foreach ($procId in @($owned)) {
-        if (-not $procId) { continue }
-        $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
-        if ($null -eq $p) { continue }
-        if ($p.ProcessName -match "python") {
-            Write-Host ("  stop port {0}  PID {1}" -f $BusPort, $procId)
-            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
-        }
-    }
     Start-Sleep -Milliseconds 400
+    if (Test-PortOpen $BusHost $BusPort) {
+        throw "port $BusPort is held by another program. Close it or set QWEN_BRAIN_STT_PORT."
+    }
 }
 $pyArgs = @(
     "-m", "qwen3_asr_stream.integrator",
