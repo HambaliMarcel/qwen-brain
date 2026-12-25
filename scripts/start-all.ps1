@@ -21,7 +21,11 @@ $BrainRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "stack-process.ps1")
 Import-EnvFile (Join-Path $BrainRoot ".env")
 $AsrRoot = if ($env:QWEN_ASR_ROOT) { $env:QWEN_ASR_ROOT } else { Join-Path (Split-Path -Parent $BrainRoot) "qwen3-asr-stream" }
-$Llama = if ($env:LLAMA_SERVER) { $env:LLAMA_SERVER } else { "C:\AI\llama.cpp\llama-server.exe" }
+if (-not $env:LLAMA_SERVER) {
+    $onPath = Get-Command llama-server.exe -ErrorAction SilentlyContinue
+    $env:LLAMA_SERVER = if ($onPath) { $onPath.Source } else { "C:\AI\llama.cpp\llama-server.exe" }
+}
+$Llama = $env:LLAMA_SERVER
 $Models = if ($env:QWEN_ASR_MODELS_DIR) { $env:QWEN_ASR_MODELS_DIR } else { "C:\AI\models" }
 # Q4_K_M: same VRAM class as Q4_0 but far less prone to decoder loops
 # ("black on black on ...") on sung/music input. Q4_0 stays as fallback.
@@ -41,11 +45,6 @@ $AsrPort = if ($env:QWEN_ASR_PORT) { [int]$env:QWEN_ASR_PORT } else { 9999 }
 $BrainModel = if ($env:QWEN_BRAIN_MODEL) { $env:QWEN_BRAIN_MODEL } else { "C:\AI\models\Qwen3.8-27B-Uncensored-YMQ-XS-TI.gguf" }
 $BrainPort = if ($env:QWEN_BRAIN_PORT) { [int]$env:QWEN_BRAIN_PORT } else { 8080 }
 $BrainCtx = if ($env:QWEN_BRAIN_CTX) { $env:QWEN_BRAIN_CTX } else { "3072" }
-$BrainSpecType = if ($env:QWEN_BRAIN_SPEC_TYPE) { $env:QWEN_BRAIN_SPEC_TYPE } else { "draft-mtp" }
-$BrainSpecDraftNMax = if ($env:QWEN_BRAIN_SPEC_DRAFT_N_MAX) { $env:QWEN_BRAIN_SPEC_DRAFT_N_MAX } else { "2" }
-$BrainKv = if ($env:QWEN_BRAIN_KV) { $env:QWEN_BRAIN_KV } else { "q4_0" }
-$BrainBatch = if ($env:QWEN_BRAIN_BATCH) { $env:QWEN_BRAIN_BATCH } else { "256" }
-$BrainUbatch = if ($env:QWEN_BRAIN_UBATCH) { $env:QWEN_BRAIN_UBATCH } else { "128" }
 $BusHost = if ($env:QWEN_BRAIN_STT_HOST) { $env:QWEN_BRAIN_STT_HOST } else { "127.0.0.1" }
 $BusPort = if ($env:QWEN_BRAIN_STT_PORT) { [int]$env:QWEN_BRAIN_STT_PORT } else { 18765 }
 
@@ -170,7 +169,6 @@ Write-Host "Qwen stack  one-shot"
 Write-Host "  ASR    $AsrModel  :$AsrPort"
 Write-Host "  mmproj $AsrMmproj"
 Write-Host "  brain  $BrainModel  :$BrainPort"
-Write-Host "  mtp    $BrainSpecType  n-max $BrainSpecDraftNMax  kv $BrainKv  ctx $BrainCtx  b $BrainBatch ub $BrainUbatch"
 Write-Host "  bus    ${BusHost}:${BusPort}"
 Write-Host ""
 
@@ -244,34 +242,7 @@ if (Test-HttpOk $brainUrl) {
     }
     Write-Host "reuse    brain llama-server  :$BrainPort"
 } else {
-    $brainArgs = @(
-        "-m", $BrainModel,
-        "-ngl", "99",
-        "-np", "1",
-        "--port", "$BrainPort",
-        "--host", "127.0.0.1",
-        "-fa", "on",
-        "--jinja",
-        "--cache-prompt",
-        "--load-mode", "none",
-        "--no-webui",
-        "--reasoning", "off",
-        "-ctk", $BrainKv,
-        "-ctv", $BrainKv,
-        "-c", "$BrainCtx",
-        "-b", "$BrainBatch",
-        "-ub", "$BrainUbatch"
-    )
-    if ($BrainSpecType -and ($BrainSpecType -notmatch '^(?i)(none|off|0)$')) {
-        $brainArgs += @(
-            "--spec-type", $BrainSpecType,
-            "--spec-draft-n-max", "$BrainSpecDraftNMax",
-            "--spec-draft-ngl", "99",
-            "--spec-draft-type-k", $BrainKv,
-            "--spec-draft-type-v", $BrainKv
-        )
-    }
-    Start-TitledProcess "Qwen brain server" $llamaDir $Llama $brainArgs
+    Start-TitledProcess "Qwen brain server" $BrainRoot "python" @("-m", "qwen_brain", "serve", "--same-console")
     Wait-HttpOk $brainUrl 240 "brain llama-server"
 }
 
