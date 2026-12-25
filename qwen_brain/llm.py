@@ -35,8 +35,8 @@ _DETAIL_RE = re.compile(
 
 def reply_token_budget(text: str, cfg: BrainConfig) -> int:
     """Short chat stays snappy; detailed or long prompts get a real answer."""
-    short = max(24, int(getattr(cfg, "max_tokens", 48) or 48))
-    long = max(short, int(getattr(cfg, "max_tokens_long", 384) or 384))
+    short = max(24, int(cfg.max_tokens or 48))
+    long = max(short, int(cfg.max_tokens_long or 384))
     t = (text or "").strip()
     if not t:
         return short
@@ -160,6 +160,19 @@ class LlamaBrain:
             self.remember_turn(prompt, text)
         return text, stats
 
+    def load_turns(self, turns: list[tuple[str, str]]) -> None:
+        """Put the newest saved turns that fit back into the context."""
+        # About 3 characters per token, less the system prompt and one long reply.
+        room = max(0, self.cfg.ctx - self.cfg.max_tokens_long - 600) * 3
+        kept: list[ChatTurn] = []
+        for user, assistant in reversed(turns[-self.cfg.history_turns :]):
+            room -= len(user) + len(assistant)
+            if room < 0:
+                break
+            kept[:0] = [ChatTurn("user", user), ChatTurn("assistant", assistant)]
+        with self._history_lock:
+            self.history = kept
+
     def remember_turn(self, user_text: str, assistant_text: str) -> None:
         """Commit a previously speculative result to conversation history."""
         user = (user_text or "").strip()
@@ -221,8 +234,8 @@ class LlamaBrain:
         payload = {
             "messages": messages,
             "temperature": self.cfg.temperature,
-            "top_p": float(getattr(self.cfg, "top_p", 0.8)),
-            "top_k": int(getattr(self.cfg, "top_k", 20)),
+            "top_p": self.cfg.top_p,
+            "top_k": self.cfg.top_k,
             "min_p": 0.0,
             "repeat_penalty": 1.12,
             "max_tokens": int(max_tokens or self.cfg.max_tokens),
