@@ -34,9 +34,13 @@ def resolve_paths(cfg: BrainConfig) -> tuple[Path, Path]:
 def build_server_cmd(cfg: BrainConfig, extra: Optional[list[str]] = None) -> list[str]:
     exe, model = resolve_paths(cfg)
     if not exe.is_file():
-        raise FileNotFoundError(f"llama-server not found: {exe}")
+        raise FileNotFoundError(
+            f"llama-server not found: {exe}. Set LLAMA_SERVER or --llama-server to the program."
+        )
     if not model.is_file():
-        raise FileNotFoundError(f"brain GGUF not found: {model}")
+        raise FileNotFoundError(
+            f"brain GGUF not found: {model}. Set QWEN_BRAIN_MODEL or --model to the file."
+        )
     host = cfg.host if not cfg.host.startswith("http") else "127.0.0.1"
     if not cfg.allow_lan and not is_loopback(host):
         raise LlamaServerError(

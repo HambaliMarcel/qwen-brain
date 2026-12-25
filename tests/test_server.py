@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from qwen_brain.config import BrainConfig, load_env_file
+from qwen_brain.config import DEFAULT_LLAMA, BrainConfig, load_env_file
 from qwen_brain.server import LlamaServerError, build_server_cmd
 
 
@@ -68,6 +68,22 @@ class ServerCmdTests(unittest.TestCase):
         cmd = build_server_cmd(self.cfg(host="0.0.0.0", allow_lan=True))
         self.assertEqual(cmd[cmd.index("--host") + 1], "0.0.0.0")
         self.assertEqual(self.cfg(host="0.0.0.0").url, "http://127.0.0.1:8080")
+
+    def test_missing_files_name_the_variable_to_set(self):
+        self.exe.unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "LLAMA_SERVER"):
+            build_server_cmd(self.cfg())
+        self.exe.touch()
+        self.model.unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "QWEN_BRAIN_MODEL"):
+            build_server_cmd(self.cfg())
+
+    def test_llama_server_on_path_is_used_when_the_variable_is_unset(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with mock.patch("shutil.which", return_value=str(self.exe)):
+                self.assertEqual(BrainConfig.from_env().llama_server, self.exe)
+            with mock.patch("shutil.which", return_value=None):
+                self.assertEqual(BrainConfig.from_env().llama_server, DEFAULT_LLAMA)
 
 
 if __name__ == "__main__":

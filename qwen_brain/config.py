@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -134,7 +135,7 @@ class BrainConfig:
     def from_env(cls) -> "BrainConfig":
         return cls(
             system_prompt=voice_system_prompt(os.environ.get("QWEN_BRAIN_USER_NAME", "")),
-            llama_server=_path("LLAMA_SERVER", DEFAULT_LLAMA),
+            llama_server=_path("LLAMA_SERVER", Path(shutil.which("llama-server") or DEFAULT_LLAMA)),
             model=_path("QWEN_BRAIN_MODEL", DEFAULT_MODEL),
             host=os.environ.get("QWEN_BRAIN_HOST", "127.0.0.1"),
             port=int(os.environ.get("QWEN_BRAIN_PORT", DEFAULT_BRAIN_PORT)),
