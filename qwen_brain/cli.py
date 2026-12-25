@@ -34,6 +34,8 @@ def _cfg_from_args(args: argparse.Namespace) -> BrainConfig:
         cfg.stt_port = int(args.stt_port)
     if getattr(args, "backend", None):
         cfg.backend = str(args.backend).strip().lower()
+    if getattr(args, "allow_lan", False):
+        cfg.allow_lan = True
     if getattr(args, "no_eager", False):
         cfg.eager = False
     if getattr(args, "eager_silence", None) is not None:
@@ -122,6 +124,11 @@ def _shared_flags() -> argparse.ArgumentParser:
     p.add_argument("--stt-host", default=os.environ.get("QWEN_BRAIN_STT_HOST", "127.0.0.1"))
     p.add_argument("--stt-port", type=int, default=int(os.environ.get("QWEN_BRAIN_STT_PORT", 18765)))
     p.add_argument("--start-server", action="store_true")
+    p.add_argument(
+        "--allow-lan",
+        action="store_true",
+        help="Allow a non-loopback --host, and send the Hermes key to a non-loopback address",
+    )
     p.add_argument("--backend", choices=("llm", "hermes"), default=os.environ.get("QWEN_BRAIN_BACKEND", "llm"))
     p.add_argument("--no-eager", action="store_true", help="Wait for official ASR LAST commit only")
     p.add_argument("--eager-silence", type=float, default=None)

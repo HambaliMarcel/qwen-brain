@@ -12,7 +12,6 @@ from qwen_brain.events import (
     parse_event,
     same_turn,
     strip_language_leak,
-    with_sound_context,
 )
 from qwen_brain.llm import LlamaBrain, split_think_stream, strip_think
 from qwen_brain.session import TurnPolicy
@@ -48,12 +47,6 @@ class EventTests(unittest.TestCase):
         self.assertFalse(is_command_text("[suara non-bicara?]"))
         self.assertFalse(is_command_text("ooh"))
         self.assertEqual(strip_language_leak("language Canton 唔該"), "唔該")
-        self.assertEqual(
-            with_sound_context("halo pak", "finger snapping"),
-            "[finger snapping] halo pak",
-        )
-        self.assertEqual(with_sound_context("", "batuk?"), "[batuk?]")
-        self.assertEqual(with_sound_context("[batuk?]", "batuk?"), "[batuk?]")
 
     def test_same_turn(self):
         self.assertTrue(same_turn("jam berapa", "jam berapa sekarang"))
@@ -110,6 +103,13 @@ class PersonalityTests(unittest.TestCase):
         self.assertIn("obey", text)
         self.assertIn("toxic", text)
         self.assertIn("detail", text)
+        self.assertIn("the user's close friend", text)
+
+    def test_user_name_comes_from_the_environment(self):
+        from unittest import mock
+
+        with mock.patch.dict("os.environ", {"QWEN_BRAIN_USER_NAME": "Sam"}):
+            self.assertIn("Sam's close friend", BrainConfig.from_env().system_prompt)
 
 
 class ReplyBudgetTests(unittest.TestCase):

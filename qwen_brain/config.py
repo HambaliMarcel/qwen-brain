@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,8 +13,8 @@ DEFAULT_BRAIN_PORT = 8080
 DEFAULT_STT_PORT = 18765
 DEFAULT_HERMES_API = "http://127.0.0.1:8642"
 
-VOICE_SYSTEM_PROMPT = """\
-You are Marcelino's close friend on this PC. Same age. Voice chat. \
+_VOICE_PROMPT = """\
+You are {name}'s close friend on this PC. Same age. Voice chat. \
 Sharp, loyal, a bit toxic. Not a receptionist, not a tutor, not a \
 helpdesk, not a parent.
 
@@ -46,6 +47,23 @@ Hard no:
 - Square brackets ([typing], [chicken], [crowing], [suara non-bicara?]) \
 are room noise. Ignore them.
 """
+
+
+def voice_system_prompt(user_name: str = "") -> str:
+    return _VOICE_PROMPT.replace("{name}", (user_name or "").strip() or "the user")
+
+
+VOICE_SYSTEM_PROMPT = voice_system_prompt()
+
+
+def is_loopback(host: str | None) -> bool:
+    h = (host or "").strip().strip("[]").lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 def _path(name: str, fallback: Path) -> Path:
@@ -83,6 +101,8 @@ class BrainConfig:
     backend: str = "llm"  # llm | hermes
     hermes_api: str = DEFAULT_HERMES_API
     hermes_api_key: str = ""
+    # Opt-in for a non-loopback bind, and for sending the Hermes key off this PC.
+    allow_lan: bool = False
     spec_type: str = "draft-mtp"
     spec_draft_n_max: int = 2
     system_prompt: str = VOICE_SYSTEM_PROMPT
@@ -90,6 +110,8 @@ class BrainConfig:
     @property
     def url(self) -> str:
         h = self.host
+        if h in ("0.0.0.0", "::"):
+            h = "127.0.0.1"
         if h.startswith("http://") or h.startswith("https://"):
             return h
         return f"http://{h}:{self.port}"
@@ -97,6 +119,7 @@ class BrainConfig:
     @classmethod
     def from_env(cls) -> "BrainConfig":
         return cls(
+            system_prompt=voice_system_prompt(os.environ.get("QWEN_BRAIN_USER_NAME", "")),
             llama_server=_path("LLAMA_SERVER", DEFAULT_LLAMA),
             model=_path("QWEN_BRAIN_MODEL", DEFAULT_MODEL),
             host=os.environ.get("QWEN_BRAIN_HOST", "127.0.0.1"),

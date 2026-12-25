@@ -12,7 +12,7 @@ from typing import Optional
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from .config import BrainConfig
+from .config import BrainConfig, is_loopback
 
 
 class LlamaServerError(RuntimeError):
@@ -37,18 +37,22 @@ def build_server_cmd(cfg: BrainConfig, extra: Optional[list[str]] = None) -> lis
         raise FileNotFoundError(f"llama-server not found: {exe}")
     if not model.is_file():
         raise FileNotFoundError(f"brain GGUF not found: {model}")
+    host = cfg.host if not cfg.host.startswith("http") else "127.0.0.1"
+    if not cfg.allow_lan and not is_loopback(host):
+        raise LlamaServerError(
+            f"--host {host} is not loopback and llama-server has no auth. "
+            "Add --allow-lan to expose it."
+        )
     cmd = [
         str(exe),
         "-m",
         str(model),
-        "-ngl",
-        str(cfg.ngl),
         "-np",
         "1",
         "--port",
         str(cfg.port),
         "--host",
-        cfg.host if not cfg.host.startswith("http") else "127.0.0.1",
+        host,
         "-fa",
         "on",
         "--jinja",
@@ -69,6 +73,9 @@ def build_server_cmd(cfg: BrainConfig, extra: Optional[list[str]] = None) -> lis
         "-ub",
         str(cfg.ubatch),
     ]
+    if not cfg.fit:
+        # --fit cannot place layers when -ngl is forced.
+        cmd.extend(["-ngl", str(cfg.ngl)])
     if cfg.fit:
         cmd.extend(
             [
