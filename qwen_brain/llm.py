@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import threading
 import time
 from dataclasses import dataclass
+from http.client import HTTPException
 from typing import Callable, Iterator, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -75,23 +77,21 @@ class LlamaBrain:
         self.base_url = cfg.url.rstrip("/")
         self.history: list[ChatTurn] = []
         self._gen = 0
-        self._resp = None
+        # Every open stream. warm() and a real turn can overlap.
+        self._live: set = set()
         self._resp_lock = threading.Lock()
+        self._history_lock = threading.Lock()
 
     def cancel(self) -> None:
         """Abort the in-flight HTTP stream so the GPU slot is freed immediately."""
         self._gen += 1
         with self._resp_lock:
-            resp = self._resp
-            self._resp = None
-        if resp is not None:
-            try:
-                resp.close()
-            except Exception:
-                pass
+            for resp in self._live:
+                _abort_socket(resp)
 
-    def reset(self) -> None:
-        self.history.clear()
+    def ticket(self) -> int:
+        """Pass to ask(gen=...) so a cancel() made before ask() starts still counts."""
+        return self._gen
 
     def ready(self) -> bool:
         from .server import health
@@ -104,13 +104,12 @@ class LlamaBrain:
         on_token: Optional[Callable[[str, StreamStats], None]] = None,
         *,
         remember: bool = True,
+        gen: Optional[int] = None,
     ) -> tuple[str, StreamStats]:
-        self._gen += 1
-        gen = self._gen
+        if gen is None:
+            self._gen += 1
+            gen = self._gen
         prompt = user_text.strip()
-        if remember:
-            self.history.append(ChatTurn("user", prompt))
-            self._trim()
         stats = StreamStats()
         t0 = time.perf_counter()
         t_first: float | None = None
@@ -118,7 +117,7 @@ class LlamaBrain:
         first = True
         budget = reply_token_budget(prompt, self.cfg)
         try:
-            messages = self._messages() if remember else self._messages(prompt)
+            messages = self._messages(prompt)
             for delta in self._stream(messages, gen, stats, max_tokens=budget):
                 if gen != self._gen:
                     break
@@ -146,13 +145,9 @@ class LlamaBrain:
             if gen != self._gen:
                 stats.cancelled = True
                 stats.total_ms = (time.perf_counter() - t0) * 1000.0
-                if remember and self.history and self.history[-1].role == "user":
-                    self.history.pop()
                 return "", stats
-            if not pieces:
-                if remember and self.history and self.history[-1].role == "user":
-                    self.history.pop()
-                raise
+            # A cut-off reply is an error, never a finished turn.
+            raise
         text = strip_think("".join(pieces)).strip()
         stats.total_ms = (time.perf_counter() - t0) * 1000.0
         if stats.decode_ms <= 0 and stats.first_token_ms > 0:
@@ -161,13 +156,8 @@ class LlamaBrain:
             stats.tok_s = tok_per_sec(stats.tokens, stats.decode_ms or stats.total_ms)
         cancelled = gen != self._gen
         stats.cancelled = cancelled
-        if cancelled or not text:
-            if remember and self.history and self.history[-1].role == "user":
-                self.history.pop()
-            return text, stats
-        if remember:
-            self.history.append(ChatTurn("assistant", text))
-            self._trim()
+        if remember and not cancelled:
+            self.remember_turn(prompt, text)
         return text, stats
 
     def remember_turn(self, user_text: str, assistant_text: str) -> None:
@@ -176,8 +166,9 @@ class LlamaBrain:
         assistant = (assistant_text or "").strip()
         if not user or not assistant:
             return
-        self.history.extend((ChatTurn("user", user), ChatTurn("assistant", assistant)))
-        self._trim()
+        with self._history_lock:
+            self.history.extend((ChatTurn("user", user), ChatTurn("assistant", assistant)))
+            self._trim()
 
     def _trim(self) -> None:
         # Drop history in blocks, not one turn at a time. Dropping the oldest
@@ -198,7 +189,7 @@ class LlamaBrain:
         """Prefill the system prompt once so the first turn is not a cold start.
 
         Must not call cancel(): a real ask() that starts meanwhile bumps _gen
-        and this loop simply stops; _stream closes its own response.
+        and this loop simply stops; _sse closes its own response.
         """
         gen = self._gen
         try:
@@ -248,66 +239,101 @@ class LlamaBrain:
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
             method="POST",
         )
-        buf = ""
         hold = ""
-        resp = None
         try:
-            resp = urlopen(req, timeout=120.0)
-            with self._resp_lock:
-                self._resp = resp
-            while gen == self._gen:
-                chunk = resp.read(128)
-                if not chunk:
-                    break
-                buf += chunk.decode("utf-8", errors="replace")
-                while "\n" in buf:
-                    line, buf = buf.split("\n", 1)
-                    line = line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    payload_s = line[5:].strip()
-                    if payload_s == "[DONE]":
-                        if hold:
-                            yield hold
-                        return
-                    try:
-                        evt = json.loads(payload_s)
-                    except json.JSONDecodeError:
-                        continue
-                    if stats is not None:
-                        apply_llama_timings(stats, evt)
-                    choices = evt.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = (choices[0].get("delta") or {}).get("content") or ""
-                    if not delta:
-                        continue
-                    hold += delta
-                    hold, emit = split_think_stream(hold)
-                    if emit:
-                        yield emit
-            if hold and gen == self._gen:
-                yield strip_think(hold)
+            for evt in self._sse(req, gen):
+                if stats is not None:
+                    apply_llama_timings(stats, evt)
+                choices = evt.get("choices") or []
+                if not choices:
+                    continue
+                delta = (choices[0].get("delta") or {}).get("content") or ""
+                if not delta:
+                    continue
+                hold += delta
+                hold, emit = split_think_stream(hold)
+                if emit:
+                    yield emit
+            # An unclosed think block is dropped; a lone "<" is real text.
+            if hold and gen == self._gen and not hold.startswith(THINK_OPEN):
+                yield hold
         except HTTPError as e:
+            if gen != self._gen:
+                return
             body = e.read().decode("utf-8", errors="replace")
             raise LlamaServerError(f"/v1/chat/completions HTTP {e.code}: {body[:800]}") from e
         except URLError as e:
             if gen != self._gen:
                 return
             raise LlamaServerError(f"Cannot reach brain llama-server at {self.base_url}: {e.reason}") from e
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException) as e:
             if gen != self._gen:
                 return
-            raise
+            raise LlamaServerError(f"brain stream dropped: {e!r}") from e
+
+    def _sse(self, req: Request, gen: int) -> Iterator[dict]:
+        if gen != self._gen:
+            return
+        resp = urlopen(req, timeout=120.0)
+        with self._resp_lock:
+            self._live.add(resp)
+        try:
+            yield from iter_sse(resp, lambda: gen == self._gen)
         finally:
             with self._resp_lock:
-                if self._resp is resp:
-                    self._resp = None
-            if resp is not None:
-                try:
-                    resp.close()
-                except Exception:
-                    pass
+                self._live.discard(resp)
+            resp.close()
+
+
+def _abort_socket(resp) -> None:
+    """Wake a thread blocked in a read of `resp`.
+
+    resp.close() would wait for that read to finish, and shutdown() alone
+    does not wake it on Windows, so the handle is closed as well.
+    """
+    sock = getattr(getattr(resp.fp, "raw", None), "_sock", None)
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        fd = sock.detach()
+        if fd >= 0:
+            socket.close(fd)
+    except OSError:
+        pass
+
+
+def iter_sse(resp, live: Callable[[], bool]) -> Iterator[dict]:
+    """JSON events of a chat stream. Raises on an error event or an early end."""
+    finished = False
+    while live():
+        raw = resp.readline()
+        if not raw:
+            break
+        line = raw.decode("utf-8", errors="replace").strip()
+        if line.startswith("error:"):
+            raise LlamaServerError(f"stream error: {line[6:].strip()[:400]}")
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return
+        try:
+            evt = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(evt, dict):
+            continue
+        if evt.get("error"):
+            raise LlamaServerError(f"stream error: {str(evt['error'])[:400]}")
+        if any(c.get("finish_reason") for c in evt.get("choices") or []):
+            finished = True
+        yield evt
+    if not finished and live():
+        raise LlamaServerError("stream ended before the reply was complete")
 
 
 def strip_think(text: str) -> str:
@@ -317,21 +343,24 @@ def strip_think(text: str) -> str:
 
 
 def split_think_stream(buf: str) -> tuple[str, str]:
-    """Hold tokens that are inside an unclosed <think> block."""
-    if THINK_OPEN not in buf and THINK_CLOSE not in buf:
-        return "", buf
+    """Hold tokens that are inside an unclosed <think> block, or a half tag."""
     out: list[str] = []
     rest = buf
     while True:
         start = rest.find(THINK_OPEN)
         if start < 0:
-            out.append(rest)
-            return "", "".join(out)
+            break
         out.append(rest[:start])
         end = rest.find(THINK_CLOSE, start)
         if end < 0:
             return rest[start:], "".join(out)
         rest = rest[end + len(THINK_CLOSE) :]
+    cut = rest.rfind("<")
+    tail = rest[cut:] if cut >= 0 else ""
+    if not (tail and (THINK_OPEN.startswith(tail) or THINK_CLOSE.startswith(tail))):
+        tail = ""
+    out.append(rest[: len(rest) - len(tail)])
+    return tail, "".join(out)
 
 
 def apply_llama_timings(stats: StreamStats, evt: dict) -> None:

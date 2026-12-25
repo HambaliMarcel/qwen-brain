@@ -9,11 +9,13 @@ agentic tools. Point Hermes `model.base_url` at this project's llama-server
 from __future__ import annotations
 
 import json
+from http.client import HTTPException
 from typing import Iterator
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import Request
 
-from .config import BrainConfig
+from .config import BrainConfig, is_loopback
 from .llm import LlamaBrain, apply_llama_timings
 from .server import LlamaServerError
 
@@ -34,53 +36,34 @@ class HermesBrain(LlamaBrain):
         }
         data = json.dumps(payload).encode("utf-8")
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
-        if self.cfg.hermes_api_key:
-            headers["Authorization"] = f"Bearer {self.cfg.hermes_api_key}"
         req = Request(
             self.base_url + "/v1/chat/completions",
             data=data,
             headers=headers,
             method="POST",
         )
-        buf = ""
-        resp = None
+        key = self.cfg.hermes_api_key
+        if key and (self.cfg.allow_lan or is_loopback(urlsplit(self.base_url).hostname)):
+            # Unredirected: the key must not follow a redirect to another host.
+            req.add_unredirected_header("Authorization", f"Bearer {key}")
         try:
-            resp = urlopen(req, timeout=120.0)
-            with self._resp_lock:
-                self._resp = resp
-            while gen == self._gen:
-                chunk = resp.read(128)
-                if not chunk:
-                    break
-                buf += chunk.decode("utf-8", errors="replace")
-                while "\n" in buf:
-                    line, buf = buf.split("\n", 1)
-                    line = line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    payload_s = line[5:].strip()
-                    if payload_s == "[DONE]":
-                        return
-                    try:
-                        evt = json.loads(payload_s)
-                    except json.JSONDecodeError:
-                        continue
-                    if stats is not None:
-                        apply_llama_timings(stats, evt)
-                    choices = evt.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = (choices[0].get("delta") or {}).get("content") or ""
-                    if delta:
-                        yield delta
+            for evt in self._sse(req, gen):
+                if stats is not None:
+                    apply_llama_timings(stats, evt)
+                choices = evt.get("choices") or []
+                if not choices:
+                    continue
+                delta = (choices[0].get("delta") or {}).get("content") or ""
+                if delta:
+                    yield delta
         except HTTPError as e:
             if gen != self._gen:
                 return
             body = e.read().decode("utf-8", errors="replace")
-            raise LlamaServerError(
-                f"Hermes API {self.base_url} HTTP {e.code}: {body[:800]}. "
-                "Leave --backend llm for the local 27B, or start Hermes gateway."
-            ) from e
+            hint = "Leave --backend llm for the local 27B, or start Hermes gateway."
+            if key and not req.has_header("Authorization"):
+                hint = "The API key is only sent to a loopback address unless --allow-lan is given."
+            raise LlamaServerError(f"Hermes API {self.base_url} HTTP {e.code}: {body[:800]}. {hint}") from e
         except URLError as e:
             if gen != self._gen:
                 return
@@ -88,19 +71,10 @@ class HermesBrain(LlamaBrain):
                 f"Hermes API not reachable at {self.base_url}: {e.reason}. "
                 "MVP uses --backend llm (local Qwen3.8-27B)."
             ) from e
-        except OSError:
+        except (OSError, ValueError, HTTPException) as e:
             if gen != self._gen:
                 return
-            raise
-        finally:
-            with self._resp_lock:
-                if self._resp is resp:
-                    self._resp = None
-            if resp is not None:
-                try:
-                    resp.close()
-                except Exception:
-                    pass
+            raise LlamaServerError(f"Hermes stream dropped: {e!r}") from e
 
 
 def make_brain(cfg: BrainConfig) -> LlamaBrain:
