@@ -1,4 +1,4 @@
-"""Fan-out TCP JSONL hub and subscriber. Stdlib only, TCP_NODELAY."""
+"""TCP JSONL subscriber for the STT bus. Stdlib only, TCP_NODELAY."""
 
 from __future__ import annotations
 
@@ -7,85 +7,10 @@ import threading
 import time
 from typing import Callable, Iterator, Optional
 
-from .events import SttEvent, dump_event, parse_event
+from .events import SttEvent, parse_event
 
-
-class JsonlHub:
-    """Producer-side bus. ASR integrator publishes; brain(s) subscribe."""
-
-    def __init__(self, host: str = "127.0.0.1", port: int = 18765):
-        self.host = host
-        self.port = port
-        self._sock: Optional[socket.socket] = None
-        self._clients: list[socket.socket] = []
-        self._lock = threading.Lock()
-        self._alive = False
-
-    def start(self) -> None:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((self.host, self.port))
-        sock.listen(16)
-        sock.settimeout(0.5)
-        self._sock = sock
-        self._alive = True
-        threading.Thread(target=self._accept, name="stt-bus-accept", daemon=True).start()
-
-    def close(self) -> None:
-        self._alive = False
-        with self._lock:
-            clients = list(self._clients)
-            self._clients.clear()
-        for c in clients:
-            try:
-                c.close()
-            except OSError:
-                pass
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            except OSError:
-                pass
-            self._sock = None
-
-    def publish(self, payload: dict) -> None:
-        data = (dump_event(payload) + "\n").encode("utf-8")
-        with self._lock:
-            clients = list(self._clients)
-        dead: list[socket.socket] = []
-        for c in clients:
-            try:
-                c.sendall(data)
-            except OSError:
-                dead.append(c)
-        if dead:
-            with self._lock:
-                self._clients = [c for c in self._clients if c not in dead]
-            for c in dead:
-                try:
-                    c.close()
-                except OSError:
-                    pass
-
-    def client_count(self) -> int:
-        with self._lock:
-            return len(self._clients)
-
-    def _accept(self) -> None:
-        assert self._sock is not None
-        while self._alive:
-            try:
-                conn, _addr = self._sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-            try:
-                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
-            with self._lock:
-                self._clients.append(conn)
+# A producer that never sends a newline must not grow the buffer forever.
+MAX_LINE_BYTES = 1 << 20
 
 
 class SttBusClient:
@@ -154,8 +79,11 @@ class SttBusClient:
                     continue
                 try:
                     data = parse_event(line.decode("utf-8", errors="replace"))
-                except (ValueError, UnicodeError):
+                    if not data:
+                        continue
+                    event = SttEvent.from_dict(data)
+                except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
                     continue
-                if not data:
-                    continue
-                yield SttEvent.from_dict(data)
+                yield event
+            if len(buf) > MAX_LINE_BYTES:
+                return

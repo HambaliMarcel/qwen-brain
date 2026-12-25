@@ -2,46 +2,66 @@ from __future__ import annotations
 
 import socket
 import threading
-import time
 import unittest
 
-from qwen_brain.bus import JsonlHub, SttBusClient
-from qwen_brain.events import dump_event
+from qwen_brain.bus import MAX_LINE_BYTES, SttBusClient
 
 
 class BusTests(unittest.TestCase):
-    def test_roundtrip(self):
-        hub = JsonlHub("127.0.0.1", 0)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        sock.close()
-        hub.port = port
-        hub.start()
-        time.sleep(0.05)
+    def serve(self, *payloads: bytes) -> int:
+        """Send one payload per connection, then hang up."""
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        server.settimeout(5.0)
+        self.addCleanup(server.close)
+
+        def run():
+            for payload in payloads:
+                try:
+                    conn, _ = server.accept()
+                    with conn:
+                        conn.sendall(payload)
+                except OSError:
+                    return
+
+        threading.Thread(target=run, daemon=True).start()
+        return server.getsockname()[1]
+
+    def first_event(self, port: int):
+        client = SttBusClient("127.0.0.1", port)
         got = []
-        done = threading.Event()
 
         def consume():
-            client = SttBusClient("127.0.0.1", port)
             for ev in client.iter_events():
                 got.append(ev)
                 client.stop()
-                done.set()
                 return
 
         t = threading.Thread(target=consume, daemon=True)
         t.start()
-        deadline = time.time() + 2.0
-        while hub.client_count() == 0 and time.time() < deadline:
-            time.sleep(0.02)
-        hub.publish({"v": 1, "type": "commit", "text": "tes", "utterance_id": 9})
-        self.assertTrue(done.wait(2.0), dump_event({"missed": True}))
-        hub.close()
-        self.assertEqual(got[0].type, "commit")
-        self.assertEqual(got[0].text, "tes")
-        self.assertEqual(got[0].utterance_id, 9)
+        t.join(5.0)
+        client.stop()
+        self.assertTrue(got, "no event received")
+        return got[0]
+
+    def test_roundtrip(self):
+        ev = self.first_event(self.serve(b'{"v":1,"type":"commit","text":"tes","utterance_id":9}\n'))
+        self.assertEqual((ev.type, ev.text, ev.utterance_id), ("commit", "tes", 9))
+
+    def test_bad_field_types_are_skipped(self):
+        bad = (
+            b'{"type":"live","utterance_id":"x"}\n'
+            b'{"type":"live","silence_sec":[1]}\n'
+            b'{"type":"live","utterance_id":Infinity}\n'
+            b"[1]\nnot json\n"
+        )
+        ev = self.first_event(self.serve(bad + b'{"type":"commit","text":"ok"}\n'))
+        self.assertEqual(ev.text, "ok")
+
+    def test_endless_line_drops_the_connection(self):
+        port = self.serve(b"x" * (MAX_LINE_BYTES + 8192), b'{"type":"commit","text":"ok"}\n')
+        self.assertEqual(self.first_event(port).text, "ok")
 
 
 if __name__ == "__main__":
