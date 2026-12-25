@@ -20,7 +20,6 @@ from .events import (
     looks_complete,
     meaningfully_longer,
     same_turn,
-    scene_prompt,
     strip_already_sent,
     strip_language_leak,
 )
@@ -34,10 +33,8 @@ STUCK_THINKING_SEC = 6.0
 STUCK_ANSWER_SEC = 8.0
 STALE_LIVE_SEC = 2.5
 LIVE_STABLE_SEC = 0.12
-FINALIZE_PAUSE_SEC = 0.45
 HOLD_PAUSE_SEC = 1.50
 STITCH_SEC = 1.35
-EVENT_COOLDOWN_SEC = 2.2
 
 
 @dataclass
@@ -52,7 +49,6 @@ class TurnPolicy:
     eager: bool = True
     eager_silence_sec: float = 0.45
     revise_extra_chars: int = 8
-    speculative: bool = True
     hold_silence_sec: float = HOLD_PAUSE_SEC
     sent_uid: int = -1
     sent_text: str = ""
@@ -110,8 +106,6 @@ class AssistantSession:
         self._fire_at = 0.0
         self._trigger = ""
         self._stop = threading.Event()
-        self._last_event = ""
-        self._last_event_at = 0.0
         self._last_stt_at = 0.0
         self._last_token_at = 0.0
         self._stable_text = ""
@@ -119,6 +113,8 @@ class AssistantSession:
         self._job = 0
         self._done_job = 0
         self._job_uid = -1
+        # A job that was aborted or failed: LAST must not wait for its result.
+        self._dead_job = -1
         self._publish_job = 0
         self._visible_job = 0
         self._result_job = 0
@@ -130,12 +126,12 @@ class AssistantSession:
         self._shown_text = ""
         self._shown_job = 0
         self._printed_job = 0
-        self._last_sent_event = ""
-        self._last_sent_event_at = 0.0
         self._held = ""
         self._held_at = 0.0
         self._held_uid = -1
         self._held_ev: Optional[SttEvent] = None
+        # Guards all turn state. The event, worker and watchdog threads take it;
+        # only brain.ask() runs outside it.
         self._state_lock = threading.RLock()
 
     def run(self) -> int:
@@ -161,7 +157,10 @@ class AssistantSession:
             for ev in client.iter_events():
                 if self._stop.is_set():
                     break
-                self._on_event(ev)
+                try:
+                    self._on_event(ev)
+                except Exception as e:
+                    self.ui.note_error(f"event dropped: {e!r}")
         except KeyboardInterrupt:
             self.brain.cancel()
             self.tts.cancel()
@@ -184,7 +183,10 @@ class AssistantSession:
 
     def _watchdog(self) -> None:
         while not self._stop.wait(0.25):
-            now = monotonic()
+            self._tick(monotonic())
+
+    def _tick(self, now: float) -> None:
+        with self._state_lock:
             self.ui.heartbeat()
             if self._last_stt_at and (now - self._last_stt_at) > STALE_LIVE_SEC:
                 if self.ui.status not in {"THINKING", "ANSWERING"} and self.ui.live:
@@ -199,32 +201,38 @@ class AssistantSession:
                     self._reset_stuck(f"answer stalled >{int(STUCK_ANSWER_SEC)}s, reset")
             self._maybe_flush_held(now)
 
-    def _reset_stuck(self, msg: str) -> None:
+    def _abort_job(self) -> None:
         self.brain.cancel()
         self.tts.cancel()
         self.policy.inflight_uid = -1
         self._job += 1
+        # Nothing to generate for this number, or the worker reruns the old prompt.
+        self._done_job = self._dead_job = self._job
         self._fire_at = 0.0
+
+    def _reset_stuck(self, msg: str) -> None:
+        self._abort_job()
         self.ui.note_stuck(msg)
 
     def _worker(self) -> None:
         while not self._stop.is_set():
-            job = self._job
-            prompt = self._latest_prompt
-            trigger = self._trigger
-            if job == self._done_job or not prompt:
+            with self._state_lock:
+                job = self._job
+                prompt = self._latest_prompt
+                trigger = self._trigger
+                idle = job == self._done_job or not prompt
+            if idle:
                 self._stop.wait(0.012)
                 continue
             self._execute(prompt, trigger, job)
-            if self._job == job:
-                self._done_job = job
+            with self._state_lock:
+                if self._job == job:
+                    self._done_job = job
 
     def _note_sound(self, ev: SttEvent) -> None:
         event = (ev.event or "").strip().strip("[]")
         if not event:
             return
-        self._last_event = event
-        self._last_event_at = monotonic()
         self.ui.note_sound(event, score=ev.event_score)
 
     def _prompt_for(self, text: str) -> str:
@@ -232,8 +240,6 @@ class AssistantSession:
         return strip_language_leak(text)
 
     def _clear_event_context(self) -> None:
-        self._last_event = ""
-        self._last_event_at = 0.0
         self.ui.event_label = ""
 
     def _ingest_fragment(self, text: str, ev: SttEvent) -> None:
@@ -289,27 +295,8 @@ class AssistantSession:
         self._shown_text = text
         self._shown_job = job
 
-    def _fire_scene(self, ev: SttEvent) -> None:
-        event = (ev.event or "").strip().strip("[]")
-        if not event and is_sound_tag(ev.text or ev.display):
-            event = (ev.text or ev.display).strip()[1:-1].strip()
-        if not event:
-            return
-        now = monotonic()
-        if (
-            event.lower() == self._last_sent_event.lower()
-            and (now - self._last_sent_event_at) < EVENT_COOLDOWN_SEC
-        ):
-            return
-        prompt = scene_prompt(event)
-        if self._already_shown(ev.utterance_id, prompt):
-            return
-        # Ambient tags stay on STATUS and attach to the next spoken line.
-        # They must not start a 27B turn of their own.
-        return
-
     def _finalize_visible(self, text: str, ev: SttEvent, trigger: str) -> None:
-        if not is_command_text(text) and not (text or "").lower().startswith("[scene]"):
+        if not is_command_text(text):
             return
         if self._already_shown(ev.utterance_id, text):
             return
@@ -320,6 +307,7 @@ class AssistantSession:
             and not meaningfully_longer(self.policy.sent_text, text, extra=2)
             and self._job_uid == ev.utterance_id
             and self._job > 0
+            and self._job != self._dead_job
         )
         self.policy._accept(ev.utterance_id, text)
         self._mark_shown(ev.utterance_id, text, self._job if same_speculation else self._job + 1)
@@ -358,6 +346,10 @@ class AssistantSession:
         return not same_turn(self.policy.sent_text, live)
 
     def _on_event(self, ev: SttEvent) -> None:
+        with self._state_lock:
+            self._apply_event(ev)
+
+    def _apply_event(self, ev: SttEvent) -> None:
         self._last_stt_at = monotonic()
         m = self.ui.metrics
         m.utterance_id = ev.utterance_id
@@ -404,11 +396,7 @@ class AssistantSession:
         busy = self.ui.status in {"THINKING", "ANSWERING"}
         if ev.type == "live":
             if ev.speaking and self._should_barge(ev):
-                self.brain.cancel()
-                self.tts.cancel()
-                self.policy.inflight_uid = -1
-                self._job += 1
-                self._fire_at = 0.0
+                self._abort_job()
                 if self._visible_job:
                     self.ui.note_cut("barge-in")
             elif not busy:
@@ -423,8 +411,7 @@ class AssistantSession:
             and not is_command_text(live_text)
         )
         if event_only:
-            if ev.type in {"sound", "commit"}:
-                self._fire_scene(ev)
+            # Room noise stays on STATUS and never starts a turn.
             return
         if ev.type == "commit" and is_command_text(live_text):
             if self._held or is_short_fragment(live_text):
@@ -541,59 +528,61 @@ class AssistantSession:
         self.ui.set_status("THINKING", "final · using speculative result")
 
     def _execute(self, prompt: str, trigger: str, job: int) -> None:
-        if job != self._job:
-            return
-        acc: list[str] = []
-        visible = job == self._visible_job
-
-        def on_token(delta: str, stats: StreamStats) -> None:
+        with self._state_lock:
             if job != self._job:
                 return
-            acc.append(delta)
-            self._last_token_at = monotonic()
-            if job == self._visible_job:
-                self.tts.on_token(delta)
-                e2e = (monotonic() - self._fire_at) * 1000.0
-                self.ui.on_stream(delta, stats, e2e_ms=e2e)
+            visible = job == self._visible_job
+            ticket = self.brain.ticket()
+
+        def on_token(delta: str, stats: StreamStats) -> None:
+            with self._state_lock:
+                if job != self._job:
+                    return
+                self._last_token_at = monotonic()
+                if job == self._visible_job:
+                    self.tts.on_token(delta)
+                    e2e = (monotonic() - self._fire_at) * 1000.0
+                    self.ui.on_stream(delta, stats, e2e_ms=e2e)
 
         try:
             text, stats = self.brain.ask(
                 prompt,
                 on_token=on_token,
                 remember=visible,
+                gen=ticket,
             )
         except Exception as e:
+            with self._state_lock:
+                if job != self._job:
+                    return
+                self._dead_job = job
+                if visible or job == self._publish_job:
+                    self.ui.note_error(str(e))
+                self.ui.set_status("LISTENING", "error")
+                self.policy.inflight_uid = -1
+                self._fire_at = 0.0
+            return
+        with self._state_lock:
             if job != self._job:
                 return
-            if visible or job == self._publish_job:
-                self.ui.note_error(str(e))
-            self.ui.set_status("LISTENING", "error")
-            self.policy.inflight_uid = -1
-            self._fire_at = 0.0
-            return
-        if job != self._job:
-            return
-        e2e = (monotonic() - self._fire_at) * 1000.0
-        with self._state_lock:
+            e2e = (monotonic() - self._fire_at) * 1000.0
             self._result_job = job
             self._result_prompt = prompt
             self._result_text = text
             self._result_stats = stats
             self._result_e2e_ms = e2e
-            publish = job == self._publish_job
-        if publish:
-            final_prompt = self.ui.you or prompt
-            self._publish_result(
-                final_prompt,
-                text,
-                stats,
-                e2e,
-                "commit",
-                remember=not visible,
-            )
-        else:
-            self._fire_at = 0.0
-            self.ui.set_status("LISTENING", "draft ready")
+            if job == self._publish_job:
+                self._publish_result(
+                    self.ui.you or prompt,
+                    text,
+                    stats,
+                    e2e,
+                    "commit",
+                    remember=not visible,
+                )
+            else:
+                self._fire_at = 0.0
+                self.ui.set_status("LISTENING", "draft ready")
 
     def _publish_result(
         self,

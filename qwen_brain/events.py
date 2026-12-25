@@ -7,17 +7,6 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 
-PROTOCOL_VERSION = 1
-
-
-def dump_event(payload: dict[str, Any]) -> str:
-    import json
-
-    body = dict(payload)
-    body.setdefault("v", PROTOCOL_VERSION)
-    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
-
-
 def parse_event(line: str) -> dict[str, Any]:
     import json
 
@@ -279,41 +268,11 @@ def strip_already_sent(prev: Optional[str], new: str) -> str:
     return " ".join(rest).strip()
 
 
-def scene_prompt(event: str) -> str:
-    ev = (event or "").strip().strip("[]")
-    if not ev:
-        return ""
-    return f"[scene] [{ev}]"
-
-
-def is_scene_prompt(text: str) -> bool:
-    t = (text or "").strip()
-    if not t.lower().startswith("[scene]"):
-        return False
-    rest = _SCENE_RE.sub("", t).strip()
-    return bool(rest) and is_sound_tag(rest)
-
-
 def canonical_turn(text: str) -> str:
     t = _SCENE_RE.sub(" ", text or "")
     t = _TAG_RE.sub(" ", t)
     t = _PUNCT_RE.sub(" ", t.lower())
     return _SPACE_RE.sub(" ", t).strip()
-
-
-def with_sound_context(text: str, event: str) -> str:
-    body = (text or "").strip()
-    ev = (event or "").strip().strip("[]")
-    if not ev:
-        return body
-    tag = f"[{ev}]"
-    if not body:
-        return tag
-    if body.lower().startswith("[scene]"):
-        return body
-    if body.lower().startswith(tag.lower()):
-        return body
-    return f"{tag} {body}"
 
 
 def meaningfully_longer(prev: Optional[str], new: str, extra: int = 8) -> bool:

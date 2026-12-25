@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import threading
 import unittest
+from unittest import mock
 
 from qwen_brain.config import BrainConfig
 from qwen_brain.events import SttEvent
-from qwen_brain.session import AssistantSession, FINALIZE_PAUSE_SEC, HOLD_PAUSE_SEC
+from qwen_brain.llm import StreamStats
+from qwen_brain.session import AssistantSession, HOLD_PAUSE_SEC
 
 
 class FakeBrain:
@@ -49,7 +52,7 @@ class CanonicalTurnTests(unittest.TestCase):
         self.assertEqual(session._job, 0)
         self.assertEqual(session._publish_job, 0)
         self.assertEqual(session.ui.you, "")
-        self.assertEqual(session._last_event, "cough")
+        self.assertEqual(session.ui.event_label, "cough")
 
     def test_event_cooldown_does_not_spam(self):
         session = self.make_session()
@@ -78,7 +81,7 @@ class CanonicalTurnTests(unittest.TestCase):
             )
         )
         self.assertEqual(session._job, 0)
-        self.assertEqual(session._last_event, "crowing")
+        self.assertEqual(session.ui.event_label, "crowing")
 
     def test_matching_last_promotes_hidden_speculation(self):
         session = self.make_session()
@@ -148,7 +151,7 @@ class CanonicalTurnTests(unittest.TestCase):
                 type="live",
                 text="I'm not",
                 speaking=False,
-                silence_sec=FINALIZE_PAUSE_SEC + 0.02,
+                silence_sec=BrainConfig().eager_silence_sec + 0.02,
                 gap_sec=1.0,
                 utterance_id=9,
             )
@@ -178,7 +181,7 @@ class CanonicalTurnTests(unittest.TestCase):
                 text="jam berapa sekarang ya?",
                 speaking=False,
                 decoding=False,
-                silence_sec=FINALIZE_PAUSE_SEC + 0.02,
+                silence_sec=BrainConfig().eager_silence_sec + 0.02,
                 utterance_id=9,
             )
         )
@@ -272,6 +275,77 @@ class CanonicalTurnTests(unittest.TestCase):
         )
         self.assertEqual(session.ui.you, first)
         self.assertEqual(session._publish_job, job)
+
+
+class LiveBrain(FakeBrain):
+    def __init__(self, reply=None) -> None:
+        super().__init__()
+        self.reply = reply
+
+    def ticket(self) -> int:
+        return self.cancelled
+
+    def ask(self, prompt, on_token=None, *, remember=True, gen=None):
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return "ok", StreamStats()
+
+
+class TurnStateTests(unittest.TestCase):
+    def blocked_by_state_lock(self, session, action) -> None:
+        done = threading.Event()
+        with session._state_lock:
+            t = threading.Thread(target=lambda: (action(), done.set()), daemon=True)
+            t.start()
+            self.assertFalse(done.wait(0.1), "turn state changed without the lock")
+        self.assertTrue(done.wait(2.0))
+
+    def test_event_and_watchdog_wait_for_the_lock(self):
+        session = AssistantSession(BrainConfig(), brain=FakeBrain())
+        self.blocked_by_state_lock(session, lambda: session._on_event(event(type="commit", text="Every.")))
+        self.assertEqual(session._held, "Every.")
+        self.blocked_by_state_lock(session, lambda: session._tick(session._held_at + 60))
+        self.assertEqual(session._latest_prompt, "Every.")
+
+    def test_reset_does_not_rerun_the_old_prompt(self):
+        session = AssistantSession(BrainConfig(), brain=FakeBrain())
+        session._on_event(event(type="commit", text="I can't wait a moment more"))
+        session._reset_stuck("test")
+        self.assertEqual(session._done_job, session._job)
+
+    def test_commit_after_a_failed_draft_asks_again(self):
+        session = AssistantSession(BrainConfig(), brain=LiveBrain(OSError("down")))
+        line = "jam berapa sekarang ya?"
+        session._on_event(event(text=line, silence_sec=0.6, utterance_id=9))
+        draft = session._job
+        session._execute(line, "eager", draft)
+        session._on_event(event(type="commit", text=line, utterance_id=9))
+        self.assertEqual(session._job, draft + 1)
+
+    def test_failed_reply_is_shown_and_not_remembered(self):
+        brain = LiveBrain(OSError("dropped"))
+        session = AssistantSession(BrainConfig(), brain=brain)
+        session._on_event(event(type="commit", text="I can't wait a moment more"))
+        session._execute(session._latest_prompt, "commit", session._job)
+        self.assertEqual(session.ui.metrics.errors, 1)
+        self.assertEqual(brain.remembered, [])
+
+    def test_one_bad_event_does_not_end_the_listener(self):
+        session = AssistantSession(BrainConfig(backend="hermes"), brain=FakeBrain())
+        session.ui = mock.MagicMock()
+        seen = []
+
+        def handle(ev):
+            seen.append(ev.utterance_id)
+            if ev.utterance_id == 1:
+                raise RuntimeError("boom")
+
+        session._on_event = handle
+        with mock.patch("qwen_brain.session.SttBusClient") as client:
+            client.return_value.iter_events.return_value = [event(utterance_id=1), event(utterance_id=2)]
+            self.assertEqual(session.run(), 0)
+        self.assertEqual(seen, [1, 2])
+        session.ui.note_error.assert_called_once()
 
 
 if __name__ == "__main__":
