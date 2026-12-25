@@ -197,9 +197,9 @@ def _find_span(hay: list[str], needle: list[str]) -> int:
 
 
 def collapse_loops(text: str, keep: int = 2, min_repeats: int = _LOOP_MIN_REPEATS) -> tuple[str, bool]:
-    """Collapse an ASR decoder spiral ("black on black on black on …").
+    """Collapse an ASR decoder spiral ("black on black on black on ...").
 
-    Hooks sung 2–3 times stay. Only an n-gram repeated `min_repeats`+ times
+    Hooks sung 2 to 3 times stay. Only an n-gram repeated `min_repeats`+ times
     back-to-back is cut to `keep` copies. Returns (text, looped).
     """
     words = (text or "").split()
@@ -236,7 +236,7 @@ def collapse_loops(text: str, keep: int = 2, min_repeats: int = _LOOP_MIN_REPEAT
 
 
 def is_degenerate(text: str) -> bool:
-    """True when most of the line is a decoder loop — not something to answer."""
+    """True when most of the line is a decoder loop, not something to answer."""
     words = (text or "").split()
     if len(words) < 8:
         return False
@@ -248,7 +248,7 @@ def strip_already_sent(prev: Optional[str], new: str) -> str:
     """Drop the part of `new` that was already answered as `prev`.
 
     ASR LAST grows as a paragraph and re-sends it whole. Only the words the
-    brain has not seen yet should become the next turn — a shorter prompt is
+    brain has not seen yet should become the next turn. A shorter prompt is
     faster to prefill and does not answer the same lyric twice.
     """
     a = strip_language_leak(prev or "").strip()

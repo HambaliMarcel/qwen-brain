@@ -93,7 +93,7 @@ class BrainConfig:
     ngl: int = 99
     stt_host: str = "127.0.0.1"
     stt_port: int = DEFAULT_STT_PORT
-    # 48 tokens ≈ one spoken line at ~21 tok/s → ~2 s of generation max.
+    # 48 tokens is about one spoken line at ~21 tok/s, so ~2 s of generation max.
     max_tokens: int = 48
     max_tokens_long: int = 384
     temperature: float = 0.7
